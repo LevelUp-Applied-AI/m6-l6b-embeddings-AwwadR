@@ -5,6 +5,7 @@ Compare three text representation methods — TF-IDF, GloVe, and
 DistilBERT — on the BBC News corpus (5 categories).
 """
 
+import re
 import numpy as np
 import pandas as pd
 from sklearn.feature_extraction.text import TfidfVectorizer
@@ -16,15 +17,17 @@ def build_tfidf(texts):
 
     Returns (tfidf_matrix, vectorizer).
     """
-    pass
+    vectorizer = TfidfVectorizer(stop_words="english")
+    tfidf_matrix = vectorizer.fit_transform(texts)
 
+    return tfidf_matrix, vectorizer
 
 def compute_tfidf_similarity(tfidf_matrix):
     """Compute pairwise cosine similarity from a TF-IDF matrix.
 
     Returns a numpy array of shape (n, n).
     """
-    pass
+    return sklearn_cosine(tfidf_matrix)
 
 
 def load_glove(filepath):
@@ -32,7 +35,20 @@ def load_glove(filepath):
 
     Returns a dict mapping each word to a numpy array.
     """
-    pass
+    embeddings = {}
+
+    with open(filepath, "r", encoding="utf-8") as file:
+        for line in file:
+            parts = line.strip().split()
+
+            if len(parts) < 2:
+                continue
+
+            word = parts[0]
+            vector = np.array(parts[1:], dtype=np.float32)
+            embeddings[word] = vector
+    
+    return embeddings
 
 
 def text_to_glove(text, embeddings):
@@ -41,7 +57,18 @@ def text_to_glove(text, embeddings):
     Skip out-of-vocabulary words. If every word is OOV, return a zero
     vector of shape (50,).
     """
-    pass
+    words = re.findall(r"\b\w+\b", text.lower())
+
+    vectors = []
+    
+    for word in words:
+        if word in embeddings:
+            vectors.append(embeddings[word])
+    
+    if len(vectors) == 0:
+        return np.zeros(50, dtype=np.float32)
+    
+    return np.mean(vectors, axis=0)
 
 
 def extract_bert_embedding(text, tokenizer, model):
@@ -49,7 +76,26 @@ def extract_bert_embedding(text, tokenizer, model):
 
     Returns a numpy array of shape (768,).
     """
-    pass
+    import torch
+
+    inputs = tokenizer(text, return_tensors="pt", truncation=True, max_length=512, padding=True)
+    with torch.no_grad():
+        outputs = model(**inputs)
+    
+    last_hidden_state = outputs.last_hidden_state
+    attention_mask = inputs["attention_mask"]
+
+    # Mean pooling while ignoring padding tokens
+    mask = attention_mask.unsqueeze(-1).expand(last_hidden_state.size()).float()
+    masked_embeddings = last_hidden_state * mask
+
+    summed_embeddings = masked_embeddings.sum(dim=1)
+    token_counts = mask.sum(dim=1)
+
+    mean_embedding = summed_embeddings / token_counts
+
+    return mean_embedding.squeeze().numpy()
+
 
 
 def compare_similarities(texts, queries, tfidf_sim, glove_embeddings,
@@ -63,8 +109,68 @@ def compare_similarities(texts, queries, tfidf_sim, glove_embeddings,
                       "glove": [(text, score), ...],
                       "bert":  [(text, score), ...]}}
     """
-    pass
+    results = {}
 
+    glove_dict = glove_embeddings
+
+    # Convert all texts to Glove vectors
+    all_glove_vectors = np.array([text_to_glove(text, glove_dict) for text in texts])
+
+    # Convert all texts to BERT vectors
+    all_bert_vectors = np.array([extract_bert_embedding(text, bert_tokenizer, bert_model) for text in texts])
+
+    for query in queries:
+        query_index = texts.index(query)
+
+        # ---------- TF-IDF ----------
+        tfidf_scores = tfidf_sim[query_index]
+
+        tfidf_ranked = []
+        for index, score in enumerate(tfidf_scores):
+            if index != query_index:
+                tfidf_ranked.append((index, score))
+        
+        tfidf_ranked.sort(key=lambda x:x[1], reverse=True)
+
+        tfidf_top3 = []
+        for index, score in tfidf_ranked[:3]:
+            tfidf_top3.append((texts[index], float(score)))
+        
+        # ---------- Glove ----------
+        query_glove_vector = all_glove_vectors[query_index].reshape(1, -1)
+        glove_scores = sklearn_cosine(query_glove_vector, all_glove_vectors).flatten()
+
+        glove_ranked = []
+        for index, score in enumerate(glove_scores):
+            if index != query_index:
+                glove_ranked.append((index, score))
+        
+        glove_ranked.sort(key=lambda x: x[1], reverse=True)
+
+        glove_top3 = []
+        for index, score in glove_ranked[:3]:
+            glove_top3.append((texts[index], float(score)))
+        
+        # ---------- BERT ----------
+        query_bert_vector = all_bert_vectors[query_index].reshape(1, -1)
+        bert_scores = sklearn_cosine(query_bert_vector, all_bert_vectors).flatten()
+
+        bert_ranked = []
+        for index, score in enumerate(bert_scores):
+            if index != query_index:
+                bert_ranked.append((index, score))
+        
+        bert_ranked.sort(key=lambda x: x[1], reverse=True)
+
+        bert_top3 = []
+        for index, score in bert_ranked[:3]:
+            bert_top3.append((texts[index], float(score)))
+
+        results[query] = {
+            "tfidf": tfidf_top3, "glove": glove_top3, "bert": bert_top3 
+        }
+
+    return results
 
 if __name__ == "__main__":
     import torch
