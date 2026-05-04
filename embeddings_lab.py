@@ -259,6 +259,56 @@ def compare_similarities(texts, queries, tfidf_sim, glove_embeddings,
 
     return results
 
+
+def simple_word_tokenize(text):
+    """Tokenize text using a simple word-based approach similar to GloVe."""
+    return re.findall(r"\b\w+\b", text.lower())
+
+
+def analyze_subword_tokenization(texts, tokenizer):
+    """
+    Compare simple word tokenization with BERT WordPiece tokenization.
+
+    Returns:
+        average_ratios: list of average subword tokens per word for each text
+        split_word_counts: dict of words that were split by BERT and their counts
+    """
+    average_ratios = []
+    split_word_counts = {}
+
+    for text in texts:
+        words = simple_word_tokenize(text)
+
+        if len(words) == 0:
+            average_ratios.append(0)
+            continue
+
+        total_subwords = 0
+
+        for word in words:
+            subwords = tokenizer.tokenize(word)
+            total_subwords += len(subwords)
+
+            # If BERT splits one word into more than one piece, count it
+            if len(subwords) > 1:
+                split_word_counts[word] = split_word_counts.get(word, 0) + 1
+
+        average_ratio = total_subwords / len(words)
+        average_ratios.append(average_ratio)
+
+    return average_ratios, split_word_counts
+
+
+def get_top_split_words(split_word_counts, top_n=10):
+    """Return the most frequently split words by BERT."""
+    sorted_words = sorted(
+        split_word_counts.items(),
+        key=lambda x: x[1],
+        reverse=True
+    )
+
+    return sorted_words[:top_n]
+
 if __name__ == "__main__":
     import torch
     from transformers import AutoTokenizer, AutoModel
@@ -309,7 +359,7 @@ if __name__ == "__main__":
                     top = comparison[q].get(method, [])
                     print(f"  {method}: {[t[:40] for t, _ in top[:3]]}")
     
-    # Tier 1: Normalization comparison
+        # Tier 1: Normalization comparison
         print("\n--- Tier 1: Normalized Cosine vs Euclidean Rankings ---")
 
         tier1_results = compare_normalized_rankings(
@@ -331,3 +381,21 @@ if __name__ == "__main__":
                 print(f"\n{method_name.upper()}")
                 print(f"  Cosine:    {cosine_titles}")
                 print(f"  Euclidean: {euclidean_titles}")
+
+    # Tier 2: Subword Tokenization Analysis
+    print("\n--- Tier 2: Subword Tokenization Analysis ---")
+
+    average_ratios, split_word_counts = analyze_subword_tokenization(
+        texts,
+        tokenizer
+    )
+
+    corpus_average_ratio = np.mean(average_ratios)
+    top_split_words = get_top_split_words(split_word_counts, top_n=10)
+
+    print(f"Average subword tokens per whitespace word: {corpus_average_ratio:.4f}")
+
+    print("\nTop 10 words most frequently split by BERT:")
+    for word, count in top_split_words:
+        pieces = tokenizer.tokenize(word)
+        print(f"{word}: {count} times -> {pieces}")
