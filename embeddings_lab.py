@@ -259,6 +259,139 @@ def compare_similarities(texts, queries, tfidf_sim, glove_embeddings,
 
     return results
 
+def get_ranked_indices(scores, query_index):
+    """Return document indices ranked by score, excluding the query itself."""
+    ranked = []
+
+    for index, score in enumerate(scores):
+        if index != query_index:
+            ranked.append((index, score))
+    
+    ranked.sort(key=lambda x: x[1], reverse=True)
+
+    return [index for index, score in ranked]
+
+def precision_at_k(ranked_indices, relevant_indices, k):
+    """Compute Precision@K."""
+    top_k = ranked_indices[:k]
+
+    if k == 0:
+        return 0.0
+    
+    relevant_set = set(relevant_indices)
+
+    hits = 0
+    for index in top_k:
+        if index in relevant_set:
+            hits += 1
+    return hits / k
+
+def mean_reciprocal_rank(ranked_indices, relevant_indices):
+    """Compute Reciprocal Rank for one query."""
+    relevant_set = set(relevant_indices)
+
+    for rank, index in enumerate(ranked_indices, start=1):
+        if index in relevant_set:
+            return 1 / rank
+        
+    return 0.0
+
+def build_relevance_pairs(df, num_queries=10):
+    """Build simple relevance labels using same-category documents.
+
+    Each query is one document, and relevant documents are other documents
+    from the same category.
+    """
+    relevance_pairs = []
+
+    selected_indices = df.groupby("category").head(2).index.tolist()
+
+    for query_index in selected_indices[:num_queries]:
+        query_category = df.loc[query_index, "category"]
+
+        relevant_indices = df[
+            (df["category"] == query_category) &
+            (df.index != query_index)
+        ].index.tolist()
+
+        relevance_pairs.append({
+            "query_index": query_index,
+            "query_text": df.loc[query_index, "text"],
+            "category": query_category,
+            "relevant_indices": relevant_indices
+        })
+
+    return relevance_pairs
+
+def evaluate_retrieval_methods(texts, relevance_pairs, tfidf_sim,
+                               glove_dict, bert_model, bert_tokenizer):
+    """Evaluate TF-IDF, GloVe, and BERT using MRR, P@3, and P@5."""
+    rows = []
+
+    # Build GloVe document vectors
+    glove_vectors = np.array([
+        text_to_glove(text, glove_dict)
+        for text in texts
+    ])
+
+    # Build BERT document vectors
+    bert_vectors = np.array([
+        extract_bert_embedding(text, bert_tokenizer, bert_model)
+        for text in texts
+    ])
+
+    for pair in relevance_pairs:
+        query_index = pair["query_index"]
+        relevant_indices = pair["relevant_indices"]
+        category = pair["category"]
+
+        # ---------- TF-IDF ----------
+        tfidf_scores = tfidf_sim[query_index]
+        tfidf_ranked = get_ranked_indices(tfidf_scores, query_index)
+
+        rows.append({
+            "method": "tfidf",
+            "query_index": query_index,
+            "category": category,
+            "mrr": mean_reciprocal_rank(tfidf_ranked, relevant_indices),
+            "p_at_3": precision_at_k(tfidf_ranked, relevant_indices, 3),
+            "p_at_5": precision_at_k(tfidf_ranked, relevant_indices, 5)
+        })
+
+        # ---------- GloVe ----------
+        query_glove = glove_vectors[query_index].reshape(1, -1)
+        glove_scores = sklearn_cosine(query_glove, glove_vectors).flatten()
+        glove_ranked = get_ranked_indices(glove_scores, query_index)
+
+        rows.append({
+            "method": "glove",
+            "query_index": query_index,
+            "category": category,
+            "mrr": mean_reciprocal_rank(glove_ranked, relevant_indices),
+            "p_at_3": precision_at_k(glove_ranked, relevant_indices, 3),
+            "p_at_5": precision_at_k(glove_ranked, relevant_indices, 5)
+        })
+
+        # ---------- BERT ----------
+        query_bert = bert_vectors[query_index].reshape(1, -1)
+        bert_scores = sklearn_cosine(query_bert, bert_vectors).flatten()
+        bert_ranked = get_ranked_indices(bert_scores, query_index)
+
+        rows.append({
+            "method": "bert",
+            "query_index": query_index,
+            "category": category,
+            "mrr": mean_reciprocal_rank(bert_ranked, relevant_indices),
+            "p_at_3": precision_at_k(bert_ranked, relevant_indices, 3),
+            "p_at_5": precision_at_k(bert_ranked, relevant_indices, 5)
+        })
+
+    results_df = pd.DataFrame(rows)
+
+    summary_df = results_df.groupby("method")[["mrr", "p_at_3", "p_at_5"]].mean()
+    summary_df = summary_df.reset_index()
+
+    return results_df, summary_df
 
 def simple_word_tokenize(text):
     """Tokenize text using a simple word-based approach similar to GloVe."""
@@ -382,20 +515,47 @@ if __name__ == "__main__":
                 print(f"  Cosine:    {cosine_titles}")
                 print(f"  Euclidean: {euclidean_titles}")
 
-    # Tier 2: Subword Tokenization Analysis
-    print("\n--- Tier 2: Subword Tokenization Analysis ---")
+        # Tier 2: Subword Tokenization Analysis
+        print("\n--- Tier 2: Subword Tokenization Analysis ---")
 
-    average_ratios, split_word_counts = analyze_subword_tokenization(
-        texts,
-        tokenizer
-    )
+        average_ratios, split_word_counts = analyze_subword_tokenization(
+            texts,
+            tokenizer
+        )
 
-    corpus_average_ratio = np.mean(average_ratios)
-    top_split_words = get_top_split_words(split_word_counts, top_n=10)
+        corpus_average_ratio = np.mean(average_ratios)
+        top_split_words = get_top_split_words(split_word_counts, top_n=10)
 
-    print(f"Average subword tokens per whitespace word: {corpus_average_ratio:.4f}")
+        print(f"Average subword tokens per whitespace word: {corpus_average_ratio:.4f}")
 
-    print("\nTop 10 words most frequently split by BERT:")
-    for word, count in top_split_words:
-        pieces = tokenizer.tokenize(word)
-        print(f"{word}: {count} times -> {pieces}")
+        print("\nTop 10 words most frequently split by BERT:")
+        for word, count in top_split_words:
+            pieces = tokenizer.tokenize(word)
+            print(f"{word}: {count} times -> {pieces}")
+    
+        # Tier 3: Retrieval Evaluation Harness
+        print("\n--- Tier 3: Retrieval Evaluation Harness ---")
+
+        relevance_pairs = build_relevance_pairs(df, num_queries=10)
+
+        retrieval_results, retrieval_summary = evaluate_retrieval_methods(
+            texts,
+            relevance_pairs,
+            tfidf_sim,
+            glove,
+            model,
+            tokenizer
+        )
+
+        print("\nPer-query retrieval results:")
+        print(retrieval_results)
+
+        print("\nAverage retrieval metrics by method:")
+        print(retrieval_summary)
+
+        retrieval_results.to_csv("tier3_retrieval_results.csv", index=False)
+        retrieval_summary.to_csv("tier3_retrieval_summary.csv", index=False)
+
+        print("\nSaved Tier 3 results to:")
+        print("tier3_retrieval_results.csv")
+        print("tier3_retrieval_summary.csv")
